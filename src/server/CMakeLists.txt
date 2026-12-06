@@ -1,0 +1,10 @@
+add_executable(securedrop-server
+    main.cpp
+)
+target_link_libraries(securedrop-server
+    PRIVATE
+        securedrop_proto
+        asio_headers
+        PkgConfig::SQLITE3
+)
+securedrop_configure_target(securedrop-server)

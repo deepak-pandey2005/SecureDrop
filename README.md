@@ -1,26 +1,31 @@
 # SecureDrop
 
-Cross-platform, zero-knowledge end-to-end encrypted file sharing built on a shared Rust networking & cryptography core (`QUIC` / `TCP`, `mDNS`, `SPAKE2`, `XChaCha20-Poly1305`) and a Flutter desktop/mobile UI.
+Cross-platform, zero-knowledge end-to-end encrypted file sharing built on a **Modern C++20** networking & cryptography core (`CMake`, `Asio`, `libsodium`, `libngtcp2`/QUIC, `SQLite3`) with a C ABI (`securedrop/ffi.h`) for a **Flutter** desktop/mobile UI (`dart:ffi`).
 
-## Workspace Layout
+## Project Layout
 
-- `crates/securedrop-proto` — Length-prefixed binary wire protocol and message framing
-- `crates/securedrop-core` — E2EE crypto (`SPAKE2`, `HKDF-SHA256`, `XChaCha20-Poly1305`), mDNS LAN discovery, QUIC/TCP transport, and chunked transfer engine
-- `crates/securedrop-cli` — Interactive CLI testbed for LAN discovery and P2P transfers
-- `crates/securedrop-server` — *(Phase 2–3)* Signaling, NAT traversal, encrypted relay, SQLite auth & transfer history
+- `include/securedrop/` — Public C++20 headers (`proto.hpp`, `crypto.hpp`, `discovery.hpp`, `transport.hpp`, `transfer.hpp`, `ffi.h`)
+- `src/proto/` — Length-prefixed binary wire protocol and message framing
+- `src/core/` — E2EE crypto (`libsodium` X25519 + PIN-bound key derivation + XChaCha20-Poly1305), mDNS LAN discovery, QUIC/TCP transport, chunked transfer engine, and C FFI
+- `src/cli/` — Interactive CLI testbed (`securedrop-cli`)
+- `src/server/` — *(Phase 2–3)* Signaling, NAT traversal, encrypted relay, SQLite3 auth & transfer history
+- `tests/` — Unit and end-to-end transfer tests (CTest + AddressSanitizer/UBSan)
 
-## Quick Start (Phase 1 CLI)
+## Build & Test (Phase 1)
 
 ```bash
-# Run all unit and integration tests
-cargo test --workspace
+cmake -B build -G Ninja -DENABLE_SANITIZERS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
 
-# Terminal 1: Start receiver
-cargo run -p securedrop-cli -- receive
+## Quick Start (Two Terminals)
 
-# Terminal 2: Discover peers on LAN
-cargo run -p securedrop-cli -- discover
+```bash
+# Terminal 1: Start receiver (prints port & 6-digit PIN)
+./build/src/cli/securedrop-cli receive
 
-# Terminal 2: Send a file using the peer address and PIN shown in Terminal 1
-cargo run -p securedrop-cli -- send ./path/to/file --peer 127.0.0.1:<PORT> --pin <PIN>
+# Terminal 2: Discover LAN peers or send a file
+./build/src/cli/securedrop-cli discover
+./build/src/cli/securedrop-cli send ./README.md --peer 127.0.0.1:<PORT> --pin <PIN>
 ```

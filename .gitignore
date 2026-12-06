@@ -2,6 +2,7 @@
 *.log
 .env*
 !.env.example
-target/
+build/
+cmake-build-*/
 app/build/
 app/.dart_tool/
