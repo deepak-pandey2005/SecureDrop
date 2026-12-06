@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/securedrop-proto",
+    "crates/securedrop-core",
+    "crates/securedrop-cli",
+    "crates/securedrop-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4", "serde"] }

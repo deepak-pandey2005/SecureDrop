@@ -1,0 +1,7 @@
+.DS_Store
+*.log
+.env*
+!.env.example
+target/
+app/build/
+app/.dart_tool/
