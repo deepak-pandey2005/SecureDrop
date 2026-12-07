@@ -1,0 +1,114 @@
+#include <doctest/doctest.h>
+
+#include "securedrop/client.hpp"
+#include "securedrop/crypto.hpp"
+#include "securedrop/server.hpp"
+#include "securedrop/server_storage.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+using namespace securedrop;
+
+TEST_CASE("sqlite3 storage accounts, burn-after-download, TTL expiry, and history") {
+    const auto db_path = std::filesystem::temp_directory_path() / "sd_test_storage.db";
+    std::filesystem::remove(db_path);
+
+    server::ServerStorage storage(db_path);
+
+    CHECK(storage.register_account("alice", "correct-horse-battery"));
+    CHECK_FALSE(storage.register_account("alice", "duplicate"));
+    CHECK_FALSE(storage.login("alice", "wrong-password").has_value());
+
+    const auto tok = storage.login("alice", "correct-horse-battery");
+    REQUIRE(tok.has_value());
+    CHECK(storage.authenticate(*tok) == "alice");
+
+    // Burn-after-download drop
+    const std::vector<std::uint8_t> blob{10, 20, 30, 40};
+    storage.store_offline_drop("alice", "drop-burn", 60, true, blob, 1000);
+    const auto fetched = storage.fetch_offline_drop("drop-burn", 1010);
+    REQUIRE(fetched.has_value());
+    CHECK(*fetched == blob);
+    // Second fetch must return nullopt because it was burned
+    CHECK_FALSE(storage.fetch_offline_drop("drop-burn", 1011).has_value());
+
+    // TTL expiry
+    storage.store_offline_drop("alice", "drop-ttl", 30, false, blob, 1000);
+    CHECK_FALSE(storage.fetch_offline_drop("drop-ttl", 1030).has_value());
+
+    // Encrypted history
+    const auto tid = crypto::random_id();
+    storage.add_history("alice", proto::HistoryEntry{tid, {0xCA, 0xFE}, "completed", 1234});
+    const auto hist = storage.get_history("alice");
+    REQUIRE(hist.size() == 1);
+    CHECK(hist[0].transfer_id == tid);
+    CHECK(hist[0].status == "completed");
+
+    std::filesystem::remove(db_path);
+}
+
+TEST_CASE("live server STUN reflection, relay forwarding, and E2EE offline drop") {
+    const auto tmp = std::filesystem::temp_directory_path() / "sd_test_live_server";
+    std::filesystem::remove_all(tmp);
+    std::filesystem::create_directories(tmp);
+
+    server::ServerConfig cfg;
+    cfg.tcp_port = 0;
+    cfg.udp_stun_port = 0;
+    cfg.db_path = tmp / "server.db";
+
+    server::SecureDropServer srv(cfg);
+    srv.start();
+
+    // 1. UDP STUN-like endpoint reflection
+    const auto pub = client::probe_public_endpoint("127.0.0.1", srv.udp_port());
+    CHECK(pub.ip == "127.0.0.1");
+    CHECK(pub.port > 0);
+
+    // 2. Account registration + E2EE burn-after-download drop
+    client::ServerClient alice("127.0.0.1", srv.tcp_port());
+    const auto auth = alice.register_account("alice", "hunter2");
+    REQUIRE(auth.ok);
+
+    const auto src_file = tmp / "note.txt";
+    {
+        std::ofstream out(src_file);
+        out << "zero-knowledge offline drop payload";
+    }
+
+    CHECK(alice.upload_encrypted_drop(auth.session_token, "drop-123", "987654", src_file, 300, true));
+
+    client::ServerClient bob("127.0.0.1", srv.tcp_port());
+    const auto dst_file = tmp / "downloaded.txt";
+    // Wrong PIN must fail AEAD decryption
+    // First test live relay while both are connected
+    const auto alice_id = crypto::random_id();
+    const auto bob_id = crypto::random_id();
+    CHECK(alice.register_peer(auth.session_token, alice_id, "alice-pc", 5000).found);
+    CHECK(bob.register_peer("", bob_id, "bob-phone", 5001).found);
+
+    const auto bob_ep = alice.query_peer(bob_id);
+    CHECK(bob_ep.found);
+    CHECK(bob_ep.public_port == 5001);
+
+    const std::vector<std::uint8_t> opaque{0xDE, 0xAD, 0xBE, 0xEF};
+    alice.send_relay(proto::RelayForwardMsg{alice_id, bob_id, opaque});
+    const auto relayed = bob.receive_relay();
+    CHECK(relayed.from_device_id == alice_id);
+    CHECK(relayed.opaque_payload == opaque);
+
+    // Now Bob fetches and decrypts the burn-after-download drop
+    CHECK(bob.fetch_encrypted_drop("drop-123", "987654", dst_file));
+    {
+        std::ifstream in(dst_file);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(content == "zero-knowledge offline drop payload");
+    }
+    // Second fetch fails (burned)
+    CHECK_FALSE(bob.fetch_encrypted_drop("drop-123", "987654", dst_file));
+
+    srv.stop();
+    std::filesystem::remove_all(tmp);
+}

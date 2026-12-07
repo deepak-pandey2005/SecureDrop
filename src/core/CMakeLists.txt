@@ -3,6 +3,7 @@ add_library(securedrop_core SHARED
     discovery.cpp
     transport.cpp
     transfer.cpp
+    client.cpp
     ffi.cpp
 )
 target_include_directories(securedrop_core PUBLIC "${CMAKE_SOURCE_DIR}/include")

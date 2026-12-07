@@ -1,3 +1,4 @@
+#include "securedrop/client.hpp"
 #include "securedrop/crypto.hpp"
 #include "securedrop/discovery.hpp"
 #include "securedrop/transfer.hpp"
@@ -42,7 +43,10 @@ void print_usage() {
     std::cout << "Usage:\n"
               << "  securedrop-cli discover [--timeout <sec>]\n"
               << "  securedrop-cli receive [--port <port>] [--out <dir>] [--pin <pin>] [--tcp]\n"
-              << "  securedrop-cli send <file> --peer <host:port> --pin <pin> [--tcp]\n";
+              << "  securedrop-cli send <file> --peer <host:port> --pin <pin> [--tcp]\n"
+              << "  securedrop-cli stun-probe --server <host:udp_port>\n"
+              << "  securedrop-cli drop-upload <file> --server <host:port> --user <u> --pass <p> --id <drop_id> --pin <pin>\n"
+              << "  securedrop-cli drop-fetch --server <host:port> --id <drop_id> --pin <pin> --out <file>\n";
 }
 
 } // namespace
@@ -165,6 +169,89 @@ int main(int argc, char* argv[]) {
                 });
             std::cout << "\nTransfer complete and verified!\n";
             return 0;
+        }
+
+        if (cmd == "stun-probe") {
+            std::string server;
+            for (int i = 2; i < argc; ++i) {
+                if (std::string(argv[i]) == "--server" && i + 1 < argc) {
+                    server = argv[++i];
+                }
+            }
+            const auto colon = server.rfind(':');
+            if (colon == std::string::npos) {
+                print_usage();
+                return 1;
+            }
+            const auto pub = securedrop::client::probe_public_endpoint(
+                server.substr(0, colon),
+                static_cast<std::uint16_t>(std::stoul(server.substr(colon + 1))));
+            std::cout << "Observed public endpoint: " << pub.ip << ":" << pub.port << "\n";
+            return 0;
+        }
+
+        if (cmd == "drop-upload") {
+            if (argc < 3) {
+                print_usage();
+                return 1;
+            }
+            const std::filesystem::path file_path = argv[2];
+            std::string server, user, pass, drop_id, pin;
+            for (int i = 3; i < argc; ++i) {
+                const std::string arg = argv[i];
+                if (arg == "--server" && i + 1 < argc) server = argv[++i];
+                else if (arg == "--user" && i + 1 < argc) user = argv[++i];
+                else if (arg == "--pass" && i + 1 < argc) pass = argv[++i];
+                else if (arg == "--id" && i + 1 < argc) drop_id = argv[++i];
+                else if (arg == "--pin" && i + 1 < argc) pin = argv[++i];
+            }
+            const auto colon = server.rfind(':');
+            if (colon == std::string::npos || user.empty() || pass.empty() || drop_id.empty() || pin.empty()) {
+                print_usage();
+                return 1;
+            }
+            securedrop::client::ServerClient cli(
+                server.substr(0, colon),
+                static_cast<std::uint16_t>(std::stoul(server.substr(colon + 1))));
+            auto auth = cli.login(user, pass);
+            if (!auth.ok) {
+                auth = cli.register_account(user, pass);
+            }
+            if (!auth.ok) {
+                std::cerr << "Auth failed: " << auth.message << "\n";
+                return 1;
+            }
+            if (cli.upload_encrypted_drop(auth.session_token, drop_id, pin, file_path)) {
+                std::cout << "Uploaded E2EE burn-after-download drop: " << drop_id << "\n";
+                return 0;
+            }
+            return 1;
+        }
+
+        if (cmd == "drop-fetch") {
+            std::string server, drop_id, pin;
+            std::filesystem::path out_file;
+            for (int i = 2; i < argc; ++i) {
+                const std::string arg = argv[i];
+                if (arg == "--server" && i + 1 < argc) server = argv[++i];
+                else if (arg == "--id" && i + 1 < argc) drop_id = argv[++i];
+                else if (arg == "--pin" && i + 1 < argc) pin = argv[++i];
+                else if (arg == "--out" && i + 1 < argc) out_file = argv[++i];
+            }
+            const auto colon = server.rfind(':');
+            if (colon == std::string::npos || drop_id.empty() || pin.empty() || out_file.empty()) {
+                print_usage();
+                return 1;
+            }
+            securedrop::client::ServerClient cli(
+                server.substr(0, colon),
+                static_cast<std::uint16_t>(std::stoul(server.substr(colon + 1))));
+            if (cli.fetch_encrypted_drop(drop_id, pin, out_file)) {
+                std::cout << "Decrypted and saved drop to " << out_file << "\n";
+                return 0;
+            }
+            std::cerr << "Drop not found or expired.\n";
+            return 1;
         }
 
         print_usage();

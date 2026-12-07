@@ -27,6 +27,22 @@ enum class MessageType : std::uint8_t {
     EncryptedChunk = 0x06,
     ChunkAck = 0x07,
     TransferComplete = 0x08,
+
+    // Phase 2: Signaling, STUN-like endpoint discovery, relay, accounts, and offline drops
+    RegisterAccount = 0x10,
+    LoginAccount = 0x11,
+    AuthResult = 0x12,
+    PeerRegister = 0x13,
+    EndpointQuery = 0x14,
+    EndpointResponse = 0x15,
+    RelayForward = 0x16,
+    OfflineDropUpload = 0x17,
+    OfflineDropFetch = 0x18,
+    OfflineDropResult = 0x19,
+    HistoryAdd = 0x1A,
+    HistoryQuery = 0x1B,
+    HistoryResponse = 0x1C,
+
     Error = 0xFF,
 };
 
@@ -108,6 +124,112 @@ struct ErrorMsg {
     bool operator==(const ErrorMsg&) const = default;
 };
 
+struct RegisterAccountMsg {
+    std::string username;
+    std::string password;
+
+    bool operator==(const RegisterAccountMsg&) const = default;
+};
+
+struct LoginAccountMsg {
+    std::string username;
+    std::string password;
+
+    bool operator==(const LoginAccountMsg&) const = default;
+};
+
+struct AuthResultMsg {
+    bool ok = false;
+    std::string session_token;
+    std::string message;
+
+    bool operator==(const AuthResultMsg&) const = default;
+};
+
+struct PeerRegisterMsg {
+    std::string session_token;
+    TransferId device_id{};
+    std::string device_name;
+    std::uint16_t listen_port = 0;
+
+    bool operator==(const PeerRegisterMsg&) const = default;
+};
+
+struct EndpointQueryMsg {
+    TransferId target_device_id{};
+
+    bool operator==(const EndpointQueryMsg&) const = default;
+};
+
+struct EndpointResponseMsg {
+    TransferId target_device_id{};
+    bool found = false;
+    std::string public_ip;
+    std::uint16_t public_port = 0;
+
+    bool operator==(const EndpointResponseMsg&) const = default;
+};
+
+struct RelayForwardMsg {
+    TransferId from_device_id{};
+    TransferId to_device_id{};
+    std::vector<std::uint8_t> opaque_payload;
+
+    bool operator==(const RelayForwardMsg&) const = default;
+};
+
+struct OfflineDropUploadMsg {
+    std::string session_token;
+    std::string drop_id;
+    std::uint32_t ttl_seconds = 3600;
+    bool burn_after_download = true;
+    std::vector<std::uint8_t> opaque_blob;
+
+    bool operator==(const OfflineDropUploadMsg&) const = default;
+};
+
+struct OfflineDropFetchMsg {
+    std::string drop_id;
+
+    bool operator==(const OfflineDropFetchMsg&) const = default;
+};
+
+struct OfflineDropResultMsg {
+    std::string drop_id;
+    bool found = false;
+    std::vector<std::uint8_t> opaque_blob;
+
+    bool operator==(const OfflineDropResultMsg&) const = default;
+};
+
+struct HistoryEntry {
+    TransferId transfer_id{};
+    std::vector<std::uint8_t> encrypted_metadata;
+    std::string status;
+    std::int64_t created_at = 0;
+
+    bool operator==(const HistoryEntry&) const = default;
+};
+
+struct HistoryAddMsg {
+    std::string session_token;
+    HistoryEntry entry;
+
+    bool operator==(const HistoryAddMsg&) const = default;
+};
+
+struct HistoryQueryMsg {
+    std::string session_token;
+
+    bool operator==(const HistoryQueryMsg&) const = default;
+};
+
+struct HistoryResponseMsg {
+    std::vector<HistoryEntry> entries;
+
+    bool operator==(const HistoryResponseMsg&) const = default;
+};
+
 using Message = std::variant<
     HelloMsg,
     KeyExchangeMsg,
@@ -117,6 +239,19 @@ using Message = std::variant<
     EncryptedChunkMsg,
     ChunkAckMsg,
     TransferCompleteMsg,
+    RegisterAccountMsg,
+    LoginAccountMsg,
+    AuthResultMsg,
+    PeerRegisterMsg,
+    EndpointQueryMsg,
+    EndpointResponseMsg,
+    RelayForwardMsg,
+    OfflineDropUploadMsg,
+    OfflineDropFetchMsg,
+    OfflineDropResultMsg,
+    HistoryAddMsg,
+    HistoryQueryMsg,
+    HistoryResponseMsg,
     ErrorMsg>;
 
 /// Encode a Message into `[len: u32 BE][msg_type: u8][payload]`.
