@@ -9,6 +9,9 @@ extern "C" {
 /// Progress callback invoked from C++ during send/receive transfers.
 typedef void (*sd_progress_cb)(uint64_t bytes_transferred, uint64_t total_bytes, void* user_data);
 
+/// Free a heap-allocated C string returned by SecureDrop FFI functions.
+void sd_free_string(char* ptr);
+
 /// Send a file over QUIC (use_tcp = 0) or TCP (use_tcp = 1).
 /// Returns 0 on success, non-zero on error (writes message into `err_buf` if non-null).
 int sd_send_file(
@@ -31,6 +34,45 @@ int sd_receive_file(
     int use_tcp,
     sd_progress_cb progress_cb,
     void* user_data,
+    char* err_buf,
+    uint32_t err_buf_len);
+
+/// Discover nearby LAN peers for `timeout_ms`.
+/// Returns a newly allocated JSON string `[{"device_id":...,"device_name":...,"address":...,"port":...}]`.
+/// Caller must free with `sd_free_string()`. Returns NULL on error.
+char* sd_discover_lan(uint32_t timeout_ms, char* err_buf, uint32_t err_buf_len);
+
+/// Probe a SecureDrop STUN-like UDP reflector to learn our public IP:port.
+/// Returns a newly allocated string `"<ip>:<port>"` (free with `sd_free_string()`), or NULL on error.
+char* sd_stun_probe(
+    const char* server_host,
+    uint16_t stun_udp_port,
+    char* err_buf,
+    uint32_t err_buf_len);
+
+/// Encrypt `file_path` client-side with `pin` and upload to `securedrop-server` as an offline drop.
+/// Returns 0 on success, non-zero on error.
+int sd_drop_upload(
+    const char* server_host,
+    uint16_t server_port,
+    const char* username,
+    const char* password,
+    const char* drop_id,
+    const char* pin,
+    const char* file_path,
+    uint32_t ttl_seconds,
+    int burn_after_download,
+    char* err_buf,
+    uint32_t err_buf_len);
+
+/// Fetch an offline drop from `securedrop-server` and decrypt it client-side with `pin` into `output_path`.
+/// Returns 0 on success, non-zero on error.
+int sd_drop_fetch(
+    const char* server_host,
+    uint16_t server_port,
+    const char* drop_id,
+    const char* pin,
+    const char* output_path,
     char* err_buf,
     uint32_t err_buf_len);
 

@@ -3,6 +3,7 @@ add_executable(securedrop_tests
     test_crypto.cpp
     test_transfer.cpp
     test_server.cpp
+    test_ffi.cpp
 )
 target_link_libraries(securedrop_tests
     PRIVATE
