@@ -42,4 +42,12 @@ std::unique_ptr<PeerStream> listen_and_accept(
     TransportKind kind = TransportKind::Quic,
     const std::function<void(std::uint16_t)>& on_bound = nullptr);
 
+/// Attempt simultaneous UDP hole punching from `local_udp_port` to `peer_host:peer_port`.
+/// Returns true if bidirectional UDP reachability is established within `timeout_ms`.
+bool punch_udp_hole(
+    std::uint16_t local_udp_port,
+    const std::string& peer_host,
+    std::uint16_t peer_port,
+    std::uint32_t timeout_ms = 1500);
+
 } // namespace securedrop::transport

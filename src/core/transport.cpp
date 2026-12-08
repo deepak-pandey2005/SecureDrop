@@ -743,4 +743,73 @@ std::unique_ptr<PeerStream> listen_and_accept(
     return std::make_unique<TcpPeerStream>(std::move(io), std::move(sock));
 }
 
+bool punch_udp_hole(
+    std::uint16_t local_udp_port,
+    const std::string& peer_host,
+    std::uint16_t peer_port,
+    std::uint32_t timeout_ms) {
+    asio::io_context io;
+    asio::ip::udp::resolver resolver(io);
+    const auto peer_ep = *resolver.resolve(asio::ip::udp::v4(), peer_host, std::to_string(peer_port)).begin();
+
+    asio::ip::udp::socket sock(io, asio::ip::udp::endpoint(asio::ip::udp::v4(), local_udp_port));
+    const std::string punch_msg = "SDPUNCH1";
+    const std::string ack_msg = "SDPUNCH_ACK";
+
+    bool punched = false;
+    std::array<char, 64> buf{};
+    asio::ip::udp::endpoint sender;
+
+    asio::steady_timer send_timer(io);
+    asio::steady_timer deadline(io);
+
+    std::function<void()> do_recv = [&]() {
+        sock.async_receive_from(
+            asio::buffer(buf),
+            sender,
+            [&](const asio::error_code& ec, std::size_t n) {
+                if (ec) {
+                    return;
+                }
+                const std::string msg(buf.data(), n);
+                if (msg == punch_msg || msg == ack_msg) {
+                    if (msg == punch_msg) {
+                        asio::error_code send_ec;
+                        sock.send_to(asio::buffer(ack_msg), peer_ep, 0, send_ec);
+                    }
+                    punched = true;
+                    send_timer.cancel();
+                    deadline.cancel();
+                    sock.close();
+                    return;
+                }
+                do_recv();
+            });
+    };
+
+    std::function<void()> do_send = [&]() {
+        asio::error_code ec;
+        sock.send_to(asio::buffer(punch_msg), peer_ep, 0, ec);
+        send_timer.expires_after(std::chrono::milliseconds(50));
+        send_timer.async_wait([&](const asio::error_code& tec) {
+            if (!tec && !punched) {
+                do_send();
+            }
+        });
+    };
+
+    deadline.expires_after(std::chrono::milliseconds(timeout_ms));
+    deadline.async_wait([&](const asio::error_code& ec) {
+        if (!ec) {
+            send_timer.cancel();
+            sock.close();
+        }
+    });
+
+    do_recv();
+    do_send();
+    io.run();
+    return punched;
+}
+
 } // namespace securedrop::transport

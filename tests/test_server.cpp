@@ -4,10 +4,13 @@
 #include "securedrop/crypto.hpp"
 #include "securedrop/server.hpp"
 #include "securedrop/server_storage.hpp"
+#include "securedrop/transfer.hpp"
+#include "securedrop/transport.hpp"
 
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 using namespace securedrop;
 
@@ -108,6 +111,65 @@ TEST_CASE("live server STUN reflection, relay forwarding, and E2EE offline drop"
     }
     // Second fetch fails (burned)
     CHECK_FALSE(bob.fetch_encrypted_drop("drop-123", "987654", dst_file));
+
+    srv.stop();
+    std::filesystem::remove_all(tmp);
+}
+
+TEST_CASE("UDP hole punching and end-to-end E2EE file transfer over RelayPeerStream") {
+    // 1. Simultaneous UDP hole punch on loopback
+    bool punch_a = false;
+    bool punch_b = false;
+    std::thread t1([&]() { punch_a = transport::punch_udp_hole(39101, "127.0.0.1", 39102, 1500); });
+    std::thread t2([&]() { punch_b = transport::punch_udp_hole(39102, "127.0.0.1", 39101, 1500); });
+    t1.join();
+    t2.join();
+    CHECK(punch_a);
+    CHECK(punch_b);
+
+    // 2. Full E2EE file transfer through SecureDropServer RelayPeerStream
+    const auto tmp = std::filesystem::temp_directory_path() / "sd_test_relay_e2e";
+    std::filesystem::remove_all(tmp);
+    std::filesystem::create_directories(tmp);
+
+    server::ServerConfig cfg;
+    cfg.tcp_port = 0;
+    cfg.udp_stun_port = 0;
+    cfg.db_path = tmp / "relay.db";
+
+    server::SecureDropServer srv(cfg);
+    srv.start();
+
+    const auto src_file = tmp / "wan_payload.bin";
+    const auto out_dir = tmp / "out";
+    const std::string expected_data(300 * 1024 + 55, 'Z');
+    {
+        std::ofstream out(src_file, std::ios::binary);
+        out.write(expected_data.data(), static_cast<std::streamsize>(expected_data.size()));
+    }
+
+    const auto alice_id = crypto::random_id();
+    const auto bob_id = crypto::random_id();
+
+    client::ServerClient alice("127.0.0.1", srv.tcp_port());
+    client::ServerClient bob("127.0.0.1", srv.tcp_port());
+    REQUIRE(alice.register_peer("", alice_id, "alice", 0).found);
+    REQUIRE(bob.register_peer("", bob_id, "bob", 0).found);
+
+    auto alice_relay = alice.into_relay_stream(alice_id, bob_id);
+    auto bob_relay = bob.into_relay_stream(bob_id, alice_id);
+
+    std::filesystem::path saved_path;
+    std::thread recv_t([&]() {
+        saved_path = transfer::receive_file(*bob_relay, bob_id, "bob", "777888", out_dir);
+    });
+
+    transfer::send_file(*alice_relay, alice_id, "alice", "777888", src_file);
+    recv_t.join();
+
+    std::ifstream in(saved_path, std::ios::binary);
+    std::string actual_data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(actual_data == expected_data);
 
     srv.stop();
     std::filesystem::remove_all(tmp);

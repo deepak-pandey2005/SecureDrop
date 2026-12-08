@@ -218,4 +218,72 @@ std::vector<proto::HistoryEntry> ServerClient::query_history(const std::string& 
     return {};
 }
 
+namespace {
+
+class RelayPeerStream final : public transport::PeerStream {
+public:
+    RelayPeerStream(
+        std::unique_ptr<transport::PeerStream> server_stream,
+        const proto::TransferId& local_id,
+        const proto::TransferId& peer_id)
+        : server_stream_(std::move(server_stream)),
+          local_id_(local_id),
+          peer_id_(peer_id) {}
+
+    ~RelayPeerStream() override { close(); }
+
+    void write_frame(const proto::Message& msg) override {
+        auto encoded = proto::encode_frame(msg);
+        server_stream_->write_frame(proto::RelayForwardMsg{
+            .from_device_id = local_id_,
+            .to_device_id = peer_id_,
+            .opaque_payload = std::move(encoded),
+        });
+    }
+
+    proto::Message read_frame() override {
+        const auto outer = server_stream_->read_frame();
+        if (const auto* err = std::get_if<proto::ErrorMsg>(&outer)) {
+            throw transport::TransportError("relay error: " + err->message);
+        }
+        const auto* relay = std::get_if<proto::RelayForwardMsg>(&outer);
+        if (!relay) {
+            throw transport::TransportError("expected RelayForwardMsg from server");
+        }
+        if (relay->opaque_payload.size() < 5) {
+            throw transport::TransportError("truncated relayed frame");
+        }
+        std::array<std::uint8_t, 4> hdr{};
+        std::memcpy(hdr.data(), relay->opaque_payload.data(), 4);
+        const auto body_len = proto::parse_frame_length(hdr);
+        if (4 + body_len != relay->opaque_payload.size()) {
+            throw transport::TransportError("relayed frame length mismatch");
+        }
+        return proto::decode_body(
+            std::span<const std::uint8_t>(relay->opaque_payload.data() + 4, body_len));
+    }
+
+    void close() override {
+        if (server_stream_) {
+            server_stream_->close();
+        }
+    }
+
+private:
+    std::unique_ptr<transport::PeerStream> server_stream_;
+    proto::TransferId local_id_{};
+    proto::TransferId peer_id_{};
+};
+
+} // namespace
+
+std::unique_ptr<transport::PeerStream> ServerClient::into_relay_stream(
+    const proto::TransferId& local_device_id,
+    const proto::TransferId& peer_device_id) {
+    return std::make_unique<RelayPeerStream>(
+        std::move(stream_),
+        local_device_id,
+        peer_device_id);
+}
+
 } // namespace securedrop::client

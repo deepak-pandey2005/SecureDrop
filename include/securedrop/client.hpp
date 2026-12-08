@@ -60,6 +60,11 @@ public:
     void add_history(const std::string& session_token, const proto::HistoryEntry& entry);
     std::vector<proto::HistoryEntry> query_history(const std::string& session_token);
 
+    /// Wrap this ServerClient in a `PeerStream` that tunnels E2EE frames via `RelayForwardMsg`.
+    std::unique_ptr<transport::PeerStream> into_relay_stream(
+        const proto::TransferId& local_device_id,
+        const proto::TransferId& peer_device_id);
+
 private:
     std::unique_ptr<transport::PeerStream> stream_;
 };

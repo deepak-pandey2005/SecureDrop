@@ -6,6 +6,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <iomanip>
@@ -39,6 +40,17 @@ std::string generate_pin() {
     return std::to_string(dist(gen));
 }
 
+securedrop::proto::TransferId id_from_label(const std::string& label) {
+    securedrop::crypto::Sha256Hasher h;
+    h.update(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(label.data()),
+        label.size()));
+    const auto digest = h.finalize();
+    securedrop::proto::TransferId id{};
+    std::copy_n(digest.begin(), id.size(), id.begin());
+    return id;
+}
+
 void print_usage() {
     std::cout << "Usage:\n"
               << "  securedrop-cli discover [--timeout <sec>]\n"
@@ -46,7 +58,9 @@ void print_usage() {
               << "  securedrop-cli send <file> --peer <host:port> --pin <pin> [--tcp]\n"
               << "  securedrop-cli stun-probe --server <host:udp_port>\n"
               << "  securedrop-cli drop-upload <file> --server <host:port> --user <u> --pass <p> --id <drop_id> --pin <pin>\n"
-              << "  securedrop-cli drop-fetch --server <host:port> --id <drop_id> --pin <pin> --out <file>\n";
+              << "  securedrop-cli drop-fetch --server <host:port> --id <drop_id> --pin <pin> --out <file>\n"
+              << "  securedrop-cli wan-receive --server <host:port> --id <my_id> --peer-id <peer_id> --pin <pin> [--out <dir>]\n"
+              << "  securedrop-cli wan-send <file> --server <host:port> --id <my_id> --peer-id <peer_id> --pin <pin>\n";
 }
 
 } // namespace
@@ -252,6 +266,95 @@ int main(int argc, char* argv[]) {
             }
             std::cerr << "Drop not found or expired.\n";
             return 1;
+        }
+
+        if (cmd == "wan-receive") {
+            std::string server, my_label, peer_label;
+            std::string pin = generate_pin();
+            std::filesystem::path out_dir = "./downloads";
+            for (int i = 2; i < argc; ++i) {
+                const std::string arg = argv[i];
+                if (arg == "--server" && i + 1 < argc) server = argv[++i];
+                else if (arg == "--id" && i + 1 < argc) my_label = argv[++i];
+                else if (arg == "--peer-id" && i + 1 < argc) peer_label = argv[++i];
+                else if (arg == "--pin" && i + 1 < argc) pin = argv[++i];
+                else if (arg == "--out" && i + 1 < argc) out_dir = argv[++i];
+            }
+            const auto colon = server.rfind(':');
+            if (colon == std::string::npos || my_label.empty() || peer_label.empty()) {
+                print_usage();
+                return 1;
+            }
+            const auto my_id = id_from_label(my_label);
+            const auto peer_id = id_from_label(peer_label);
+            securedrop::client::ServerClient cli(
+                server.substr(0, colon),
+                static_cast<std::uint16_t>(std::stoul(server.substr(colon + 1))));
+            const auto ep = cli.register_peer("", my_id, device_name, 0);
+            std::cout << "Registered on relay as '" << my_label << "' (observed IP: " << ep.public_ip
+                      << ") | Waiting for '" << peer_label << "' | PIN: " << pin << "\n";
+
+            auto stream = cli.into_relay_stream(my_id, peer_id);
+            const auto saved = securedrop::transfer::receive_file(
+                *stream,
+                my_id,
+                device_name,
+                pin,
+                out_dir,
+                [](const securedrop::transfer::TransferProgress& p) {
+                    std::cout << "\rReceiving (WAN Relay) " << p.file_name << ": "
+                              << p.bytes_transferred << "/" << p.total_bytes << " bytes" << std::flush;
+                });
+            std::cout << "\nSaved verified file to " << saved << "\n";
+            return 0;
+        }
+
+        if (cmd == "wan-send") {
+            if (argc < 3) {
+                print_usage();
+                return 1;
+            }
+            const std::filesystem::path file_path = argv[2];
+            std::string server, my_label, peer_label, pin;
+            for (int i = 3; i < argc; ++i) {
+                const std::string arg = argv[i];
+                if (arg == "--server" && i + 1 < argc) server = argv[++i];
+                else if (arg == "--id" && i + 1 < argc) my_label = argv[++i];
+                else if (arg == "--peer-id" && i + 1 < argc) peer_label = argv[++i];
+                else if (arg == "--pin" && i + 1 < argc) pin = argv[++i];
+            }
+            const auto colon = server.rfind(':');
+            if (colon == std::string::npos || my_label.empty() || peer_label.empty() || pin.empty()) {
+                print_usage();
+                return 1;
+            }
+            const auto my_id = id_from_label(my_label);
+            const auto peer_id = id_from_label(peer_label);
+            securedrop::client::ServerClient cli(
+                server.substr(0, colon),
+                static_cast<std::uint16_t>(std::stoul(server.substr(colon + 1))));
+            cli.register_peer("", my_id, device_name, 0);
+            const auto target = cli.query_peer(peer_id);
+            if (!target.found) {
+                std::cerr << "Peer '" << peer_label << "' is not online on the server.\n";
+                return 1;
+            }
+            std::cout << "Peer '" << peer_label << "' online @ " << target.public_ip
+                      << "; transferring E2EE via relay...\n";
+
+            auto stream = cli.into_relay_stream(my_id, peer_id);
+            securedrop::transfer::send_file(
+                *stream,
+                my_id,
+                device_name,
+                pin,
+                file_path,
+                [](const securedrop::transfer::TransferProgress& p) {
+                    std::cout << "\rSending (WAN Relay) " << p.file_name << ": "
+                              << p.bytes_transferred << "/" << p.total_bytes << " bytes" << std::flush;
+                });
+            std::cout << "\nWAN E2EE transfer complete and verified!\n";
+            return 0;
         }
 
         print_usage();
