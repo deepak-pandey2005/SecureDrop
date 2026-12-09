@@ -207,21 +207,68 @@ std::filesystem::path receive_file(
     const auto safe_name = std::filesystem::path(offer->file.name).filename();
     std::filesystem::create_directories(output_dir);
     const auto dest_path = output_dir / (safe_name.empty() ? "received.bin" : safe_name);
+    const auto part_path = std::filesystem::path(dest_path.string() + ".sdpart");
+    const auto meta_path = std::filesystem::path(dest_path.string() + ".sdpart.sha256");
+
+    std::uint64_t resume_chunk = 0;
+    const std::uint64_t chunk_sz = offer->file.chunk_size > 0
+                                       ? offer->file.chunk_size
+                                       : proto::kDefaultChunkSize;
+
+    if (std::filesystem::exists(part_path) && std::filesystem::exists(meta_path)) {
+        std::ifstream min(meta_path, std::ios::binary);
+        proto::Sha256Digest prev_hash{};
+        if (min.read(reinterpret_cast<char*>(prev_hash.data()), static_cast<std::streamsize>(prev_hash.size())) &&
+            prev_hash == offer->file.sha256) {
+            const auto part_size = std::filesystem::file_size(part_path);
+            const std::uint64_t complete_chunks = part_size / chunk_sz;
+            if (complete_chunks > 0 && complete_chunks * chunk_sz <= offer->file.size) {
+                resume_chunk = complete_chunks;
+            }
+        }
+    }
+
+    if (resume_chunk == 0) {
+        std::ofstream mout(meta_path, std::ios::binary | std::ios::trunc);
+        mout.write(
+            reinterpret_cast<const char*>(offer->file.sha256.data()),
+            static_cast<std::streamsize>(offer->file.sha256.size()));
+    }
 
     stream.write_frame(proto::TransferAcceptMsg{
         .transfer_id = offer->transfer_id,
-        .resume_chunk = 0,
+        .resume_chunk = resume_chunk,
     });
 
-    // 4. Receive and decrypt chunks
-    std::ofstream out(dest_path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        throw std::runtime_error("failed to create output file: " + dest_path.string());
+    // 4. Receive and decrypt chunks (resuming from `resume_chunk` if `.sdpart` exists)
+    crypto::Sha256Hasher hasher;
+    std::uint64_t bytes_received = resume_chunk * chunk_sz;
+
+    if (resume_chunk > 0) {
+        std::filesystem::resize_file(part_path, bytes_received);
+        std::ifstream pin_file(part_path, std::ios::binary);
+        std::vector<std::uint8_t> hbuf(chunk_sz);
+        std::uint64_t remaining = bytes_received;
+        while (remaining > 0 && pin_file) {
+            const auto to_read = static_cast<std::streamsize>(std::min<std::uint64_t>(remaining, hbuf.size()));
+            pin_file.read(reinterpret_cast<char*>(hbuf.data()), to_read);
+            const auto n = static_cast<std::size_t>(pin_file.gcount());
+            if (n == 0) break;
+            hasher.update(std::span<const std::uint8_t>(hbuf.data(), n));
+            remaining -= n;
+        }
     }
 
-    crypto::Sha256Hasher hasher;
-    std::uint64_t expected_chunk = 0;
-    std::uint64_t bytes_received = 0;
+    std::ofstream out(
+        part_path,
+        resume_chunk > 0
+            ? (std::ios::binary | std::ios::in | std::ios::out | std::ios::ate)
+            : (std::ios::binary | std::ios::trunc));
+    if (!out) {
+        throw std::runtime_error("failed to create partial output file: " + part_path.string());
+    }
+
+    std::uint64_t expected_chunk = resume_chunk;
 
     for (;;) {
         const auto msg = stream.read_frame();
@@ -271,9 +318,12 @@ std::filesystem::path receive_file(
 
             const auto actual_hash = hasher.finalize();
             if (actual_hash != done->sha256 || actual_hash != offer->file.sha256) {
-                std::filesystem::remove(dest_path);
+                std::filesystem::remove(part_path);
+                std::filesystem::remove(meta_path);
                 throw std::runtime_error("SHA-256 verification failed; deleted corrupted file");
             }
+            std::filesystem::rename(part_path, dest_path);
+            std::filesystem::remove(meta_path);
             stream.write_frame(proto::TransferCompleteMsg{
                 .transfer_id = offer->transfer_id,
                 .sha256 = actual_hash,

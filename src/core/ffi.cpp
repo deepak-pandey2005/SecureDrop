@@ -7,6 +7,7 @@
 #include "securedrop/transport.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -44,6 +45,18 @@ std::string json_escape(const std::string& s) {
         out.push_back(c);
     }
     return out;
+}
+
+securedrop::proto::TransferId label_to_id(const char* label) {
+    securedrop::crypto::Sha256Hasher h;
+    const std::string_view sv(label ? label : "");
+    h.update(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(sv.data()),
+        sv.size()));
+    const auto d = h.finalize();
+    securedrop::proto::TransferId id{};
+    std::copy_n(d.begin(), id.size(), id.begin());
+    return id;
 }
 
 } // namespace
@@ -214,6 +227,151 @@ int sd_drop_fetch(
     } catch (const std::exception& ex) {
         write_err(err_buf, err_buf_len, ex.what());
         return -1;
+    }
+}
+
+int sd_wan_send(
+    const char* server_host,
+    uint16_t server_port,
+    const char* my_id_label,
+    const char* peer_id_label,
+    const char* pin,
+    const char* file_path,
+    sd_progress_cb progress_cb,
+    void* user_data,
+    char* err_buf,
+    uint32_t err_buf_len) {
+    try {
+        const auto my_id = label_to_id(my_id_label);
+        const auto peer_id = label_to_id(peer_id_label);
+        securedrop::client::ServerClient cli(server_host, server_port);
+        cli.register_peer("", my_id, "securedrop-flutter", 0);
+        const auto ep = cli.query_peer(peer_id);
+        if (!ep.found) {
+            write_err(err_buf, err_buf_len, "target peer is offline");
+            return -1;
+        }
+        auto stream = cli.into_relay_stream(my_id, peer_id);
+        securedrop::transfer::send_file(
+            *stream,
+            my_id,
+            "securedrop-flutter",
+            pin,
+            file_path,
+            [progress_cb, user_data](const securedrop::transfer::TransferProgress& p) {
+                if (progress_cb) {
+                    progress_cb(p.bytes_transferred, p.total_bytes, user_data);
+                }
+            });
+        return 0;
+    } catch (const std::exception& ex) {
+        write_err(err_buf, err_buf_len, ex.what());
+        return -1;
+    }
+}
+
+int sd_wan_receive(
+    const char* server_host,
+    uint16_t server_port,
+    const char* my_id_label,
+    const char* peer_id_label,
+    const char* pin,
+    const char* output_dir,
+    sd_progress_cb progress_cb,
+    void* user_data,
+    char* err_buf,
+    uint32_t err_buf_len) {
+    try {
+        const auto my_id = label_to_id(my_id_label);
+        const auto peer_id = label_to_id(peer_id_label);
+        securedrop::client::ServerClient cli(server_host, server_port);
+        cli.register_peer("", my_id, "securedrop-flutter", 0);
+        auto stream = cli.into_relay_stream(my_id, peer_id);
+        (void)securedrop::transfer::receive_file(
+            *stream,
+            my_id,
+            "securedrop-flutter",
+            pin,
+            output_dir,
+            [progress_cb, user_data](const securedrop::transfer::TransferProgress& p) {
+                if (progress_cb) {
+                    progress_cb(p.bytes_transferred, p.total_bytes, user_data);
+                }
+            });
+        return 0;
+    } catch (const std::exception& ex) {
+        write_err(err_buf, err_buf_len, ex.what());
+        return -1;
+    }
+}
+
+int sd_history_add(
+    const char* server_host,
+    uint16_t server_port,
+    const char* username,
+    const char* password,
+    const char* metadata_json,
+    const char* status,
+    char* err_buf,
+    uint32_t err_buf_len) {
+    try {
+        securedrop::client::ServerClient cli(server_host, server_port);
+        auto auth = cli.login(username, password);
+        if (!auth.ok) {
+            auth = cli.register_account(username, password);
+        }
+        if (!auth.ok) {
+            write_err(err_buf, err_buf_len, auth.message.c_str());
+            return -1;
+        }
+        const std::string meta_str(metadata_json ? metadata_json : "");
+        const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+        securedrop::proto::HistoryEntry entry;
+        entry.transfer_id = securedrop::crypto::random_id();
+        entry.encrypted_metadata.assign(meta_str.begin(), meta_str.end());
+        entry.status = status ? status : "completed";
+        entry.created_at = now;
+        cli.add_history(auth.session_token, entry);
+        return 0;
+    } catch (const std::exception& ex) {
+        write_err(err_buf, err_buf_len, ex.what());
+        return -1;
+    }
+}
+
+char* sd_history_query(
+    const char* server_host,
+    uint16_t server_port,
+    const char* username,
+    const char* password,
+    char* err_buf,
+    uint32_t err_buf_len) {
+    try {
+        securedrop::client::ServerClient cli(server_host, server_port);
+        auto auth = cli.login(username, password);
+        if (!auth.ok) {
+            write_err(err_buf, err_buf_len, auth.message.c_str());
+            return nullptr;
+        }
+        const auto entries = cli.query_history(auth.session_token);
+        std::ostringstream oss;
+        oss << '[';
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (i > 0) oss << ',';
+            const std::string meta(
+                entries[i].encrypted_metadata.begin(),
+                entries[i].encrypted_metadata.end());
+            oss << "{\"metadata\":\"" << json_escape(meta)
+                << "\",\"status\":\"" << json_escape(entries[i].status)
+                << "\",\"created_at\":" << entries[i].created_at << '}';
+        }
+        oss << ']';
+        return alloc_c_str(oss.str());
+    } catch (const std::exception& ex) {
+        write_err(err_buf, err_buf_len, ex.what());
+        return nullptr;
     }
 }
 

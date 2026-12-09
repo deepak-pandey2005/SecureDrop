@@ -76,6 +76,53 @@ int sd_drop_fetch(
     char* err_buf,
     uint32_t err_buf_len);
 
+/// Send a file via `securedrop-server` zero-knowledge relay (`RelayPeerStream`).
+int sd_wan_send(
+    const char* server_host,
+    uint16_t server_port,
+    const char* my_id_label,
+    const char* peer_id_label,
+    const char* pin,
+    const char* file_path,
+    sd_progress_cb progress_cb,
+    void* user_data,
+    char* err_buf,
+    uint32_t err_buf_len);
+
+/// Receive a file via `securedrop-server` zero-knowledge relay (`RelayPeerStream`).
+int sd_wan_receive(
+    const char* server_host,
+    uint16_t server_port,
+    const char* my_id_label,
+    const char* peer_id_label,
+    const char* pin,
+    const char* output_dir,
+    sd_progress_cb progress_cb,
+    void* user_data,
+    char* err_buf,
+    uint32_t err_buf_len);
+
+/// Append an encrypted transfer history entry for `username` on `securedrop-server`.
+int sd_history_add(
+    const char* server_host,
+    uint16_t server_port,
+    const char* username,
+    const char* password,
+    const char* metadata_json,
+    const char* status,
+    char* err_buf,
+    uint32_t err_buf_len);
+
+/// Query transfer history for `username` on `securedrop-server`.
+/// Returns a newly allocated JSON array string (free with `sd_free_string()`), or NULL on error.
+char* sd_history_query(
+    const char* server_host,
+    uint16_t server_port,
+    const char* username,
+    const char* password,
+    char* err_buf,
+    uint32_t err_buf_len);
+
 #ifdef __cplusplus
 }
 #endif

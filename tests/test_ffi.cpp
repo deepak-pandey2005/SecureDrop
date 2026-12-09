@@ -73,6 +73,28 @@ TEST_CASE("C FFI STUN probe and E2EE offline drop roundtrip") {
               err,
               sizeof(err)) != 0);
 
+    // History add + query via FFI
+    CHECK(sd_history_add(
+              "127.0.0.1",
+              srv.tcp_port(),
+              "flutter_user",
+              "flutter_pass",
+              "hello.txt (24B)",
+              "completed",
+              err,
+              sizeof(err)) == 0);
+
+    char* hist_json = sd_history_query(
+        "127.0.0.1",
+        srv.tcp_port(),
+        "flutter_user",
+        "flutter_pass",
+        err,
+        sizeof(err));
+    REQUIRE(hist_json != nullptr);
+    CHECK(std::string(hist_json).find("hello.txt (24B)") != std::string::npos);
+    sd_free_string(hist_json);
+
     srv.stop();
     std::filesystem::remove_all(tmp);
 }
