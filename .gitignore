@@ -4,6 +4,4 @@
 !.env.example
 build/
 cmake-build-*/
-app/.gradle/
-app/build/
-app/local.properties
+CMakeUserPresets.json

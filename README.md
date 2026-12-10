@@ -1,6 +1,6 @@
 # SecureDrop
 
-Cross-platform, zero-knowledge end-to-end encrypted file sharing built on a **Modern C++20** networking & cryptography core (`CMake`, `Asio`, `libsodium`, `libngtcp2`/QUIC, `SQLite3`) with a **JNI / C ABI** (`securedrop/ffi.h`, `src/core/jni.cpp`) and a **Kotlin Multiplatform / Jetpack Compose** UI (`app/` for Android + Desktop).
+Cross-platform, zero-knowledge end-to-end encrypted file sharing built on a **Modern C++20** networking & cryptography core (`CMake`, `Asio`, `libsodium`, `libngtcp2`/QUIC, `SQLite3`) with a **Qt 6 (QtQuick / QML)** GUI for **Desktop & Android** (`app/`) and an interactive CLI (`securedrop-cli`).
 
 ---
 
@@ -16,14 +16,13 @@ Cross-platform, zero-knowledge end-to-end encrypted file sharing built on a **Mo
 
 ## Prerequisites
 
-### C++20 Core, Server & CLI
 - **CMake** `>= 3.24` & **Ninja**
 - **C++20 compiler** (`g++ >= 13` or `clang++ >= 16`)
-- **System libraries**: `libsodium`, `openssl`, `sqlite3`, `libngtcp2`, `libngtcp2_crypto_ossl`, `pkg-config`
+- **System libraries**: `libsodium`, `openssl`, `sqlite3`, `libngtcp2`, `libngtcp2_crypto_ossl`, `pkg-config`, **Qt 6** (`Quick`, `QuickControls2`)
 
 **Arch Linux:**
 ```bash
-sudo pacman -S cmake ninja pkgconf gcc libsodium openssl sqlite ngtcp2 jdk-openjdk gradle
+sudo pacman -S cmake ninja pkgconf gcc libsodium openssl sqlite ngtcp2 qt6-base qt6-declarative
 ```
 
 **Ubuntu / Debian:**
@@ -31,115 +30,77 @@ sudo pacman -S cmake ninja pkgconf gcc libsodium openssl sqlite ngtcp2 jdk-openj
 sudo apt-get update
 sudo apt-get install -y cmake ninja-build pkg-config g++ \
   libsodium-dev libsqlite3-dev libssl-dev libngtcp2-dev libngtcp2-crypto-ossl-dev \
-  openjdk-21-jdk gradle
+  qt6-base-dev qt6-declarative-dev qml6-module-qtquick-controls qml6-module-qtquick-dialogs
 ```
 
 ---
 
-## Step 1: Build & Test the C++20 Core, Server, and CLI
+## Step 1: Build Everything (Core + Server + CLI + Qt6 GUI) & Run Tests
 
-### Development Build (with AddressSanitizer + UndefinedBehaviorSanitizer)
 ```bash
 cmake -B build -G Ninja -DENABLE_SANITIZERS=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-### Release / JNI Build (Required before running the Compose Desktop UI)
-The JVM cannot load a shared library compiled with ASan unless `LD_PRELOAD` is set, so build with sanitizers disabled when running the Desktop UI:
-```bash
-cmake -B build -G Ninja -DENABLE_SANITIZERS=OFF -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-```
+*(For a fast Release build without sanitizers: `cmake -B build -G Ninja -DENABLE_SANITIZERS=OFF -DCMAKE_BUILD_TYPE=Release && cmake --build build`.)*
 
 ---
 
-## Step 2: Direct LAN P2P Transfer (CLI)
-
-Open **two terminals** on the same machine or local network:
+## Step 2: Launch the Qt6 Desktop GUI (`securedrop-gui`)
 
 ```bash
-# Terminal 1: Start receiver (prints bound port and 6-digit E2EE PIN)
+./build/app/securedrop-gui
+```
+
+The GUI includes 5 tabs:
+- **Nearby LAN**: Scan for peers via UDP multicast and click to auto-fill Direct P2P.
+- **Direct P2P**: Send or receive files over QUIC (or toggle TCP fallback) with a 6-digit PIN and file picker.
+- **WAN Relay**: Connect through `securedrop-server` using device labels (`alice` / `bob`).
+- **Burn Drop**: Encrypt and upload offline drops or fetch & decrypt them.
+- **History**: Refresh encrypted transfer history stored in SQLite3.
+
+---
+
+## Step 3: Build & Run on Android (Qt6)
+
+1. Install **Qt for Android** (via Qt Online Installer) + **Android SDK / NDK**.
+2. Open the root `CMakeLists.txt` in **Qt Creator** and select an **Android** kit (e.g. `Android Qt 6 arm64-v8a`), or configure via `qt-cmake`:
+   ```bash
+   <QT_ANDROID_DIR>/bin/qt-cmake -B build-android -G Ninja -DENABLE_SANITIZERS=OFF
+   cmake --build build-android
+   ```
+3. Deploy the APK directly to a connected Android device or emulator from Qt Creator (or `androiddeployqt`).
+
+---
+
+## Step 4: CLI Usage (`securedrop-cli` & `securedrop-server`)
+
+### Direct LAN P2P (2 Terminals)
+```bash
+# Terminal 1: Start receiver
 ./build/src/cli/securedrop-cli receive --out ./downloads
-# Example output: Listening (QUIC) on 0.0.0.0:45123 | Pairing PIN: 482910
-```
 
-```bash
-# Terminal 2: (Optional) Scan LAN peers via UDP multicast
+# Terminal 2: Discover or send
 ./build/src/cli/securedrop-cli discover --timeout 5
-
-# Terminal 2: Send a file over QUIC (or add --tcp for TCP fallback)
-./build/src/cli/securedrop-cli send ./README.md --peer 127.0.0.1:45123 --pin 482910
+./build/src/cli/securedrop-cli send ./README.md --peer 127.0.0.1:<PORT> --pin <PIN>
 ```
 
----
-
-## Step 3: WAN Relay, STUN Probe & Burn-After-Download Drops
-
-Open **three terminals**:
-
-### 1. Start the Server
+### WAN Relay, STUN & Burn-After-Download Drops (3 Terminals)
 ```bash
-# Terminal 1: Start signaling, STUN reflector, relay & SQLite3 server
+# Terminal 1: Start server
 ./build/src/server/securedrop-server --port 9000 --stun-port 9001 --db ./securedrop_server.db
+
+# Terminal 2: Receiver on WAN relay
+./build/src/cli/securedrop-cli wan-receive --server 127.0.0.1:9000 --id bob --peer-id alice --pin 123456 --out ./downloads
+
+# Terminal 3: Sender on WAN relay
+./build/src/cli/securedrop-cli wan-send ./README.md --server 127.0.0.1:9000 --id alice --peer-id bob --pin 123456
+
+# Offline burn-after-download drop
+./build/src/cli/securedrop-cli drop-upload ./README.md --server 127.0.0.1:9000 --user alice --pass secret --id mydrop --pin 123456
+./build/src/cli/securedrop-cli drop-fetch --server 127.0.0.1:9000 --id mydrop --pin 123456 --out ./fetched.md
 ```
-
-### 2. Probe Your Public Endpoint (STUN)
-```bash
-# Terminal 2: Discover observed public IP:port
-./build/src/cli/securedrop-cli stun-probe --server 127.0.0.1:9001
-```
-
-### 3. Live E2EE WAN Relay Transfer
-```bash
-# Terminal 2: Receiver waits on relay
-./build/src/cli/securedrop-cli wan-receive \
-  --server 127.0.0.1:9000 --id bob --peer-id alice --pin 123456 --out ./downloads
-
-# Terminal 3: Sender streams E2EE chunks through relay
-./build/src/cli/securedrop-cli wan-send ./README.md \
-  --server 127.0.0.1:9000 --id alice --peer-id bob --pin 123456
-```
-
-### 4. Offline Burn-After-Download Drop
-```bash
-# Upload (client-side XChaCha20-Poly1305 encrypted before upload)
-./build/src/cli/securedrop-cli drop-upload ./README.md \
-  --server 127.0.0.1:9000 --user alice --pass secret --id mydrop --pin 123456
-
-# Fetch & decrypt (server atomically deletes the drop after first download)
-./build/src/cli/securedrop-cli drop-fetch \
-  --server 127.0.0.1:9000 --id mydrop --pin 123456 --out ./fetched.md
-```
-
----
-
-## Step 4: Run the Kotlin Multiplatform Compose Desktop App (`app/`)
-
-1. Make sure `libsecuredrop_core.so` is built with JNI enabled and sanitizers **OFF**:
-   ```bash
-   cmake -B build -G Ninja -DENABLE_SANITIZERS=OFF -DCMAKE_BUILD_TYPE=Release
-   cmake --build build
-   ```
-   Confirm CMake printed `-- Found JNI: ...`.
-2. Launch the Compose Desktop UI:
-   ```bash
-   cd app
-   gradle :run
-   ```
-3. Use the 5 tabs in the UI:
-   - **Nearby LAN**: Scan for peers via UDP multicast and click **Select**.
-   - **Direct P2P**: Send or receive files over QUIC (or toggle TCP fallback) with a 6-digit PIN.
-   - **WAN Relay**: Connect through `securedrop-server` using device labels (`alice` / `bob`).
-   - **Burn Drop**: Encrypt and upload offline drops or fetch & decrypt them.
-   - **History**: Refresh encrypted transfer history stored in SQLite3.
-
----
-
-## Step 5: Build & Run on Android (`app/`)
-
-1. Cross-compile `securedrop_core` (`src/core` + `src/proto` + `libsodium` + `openssl` + `ngtcp2`) for Android ABIs (`arm64-v8a`, `x86_64`) using the Android NDK CMake toolchain and place the resulting `libsecuredrop_core.so` under `app/src/androidMain/jniLibs/<abi>/`.
-2. Open `app/` in **Android Studio** (or run `gradle :assembleDebug` with `ANDROID_HOME` configured) and deploy to an emulator or physical device.
 
 ---
 
@@ -147,7 +108,7 @@ Open **three terminals**:
 
 ```text
 SecureDrop/
-├── CMakeLists.txt                   # Root C++20 CMake build (ASan/UBSan + JNI)
+├── CMakeLists.txt                   # Root C++20 CMake build (ASan/UBSan + Qt6 GUI)
 ├── include/securedrop/              # Public C++20 & C ABI headers
 ├── src/
 │   ├── proto/                       # Binary wire protocol & framing
@@ -155,5 +116,5 @@ SecureDrop/
 │   ├── server/                      # Signaling, STUN reflector, relay & SQLite3 storage
 │   └── cli/                         # Interactive CLI (securedrop-cli)
 ├── tests/                           # doctest unit & integration tests
-└── app/                             # Kotlin Multiplatform / Compose UI (Desktop + Android)
+└── app/                             # Qt 6 (QtQuick / QML) GUI for Desktop & Android
 ```

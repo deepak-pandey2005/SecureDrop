@@ -9,6 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 option(ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" ON)
+option(BUILD_GUI "Build Qt6 Quick GUI (Desktop & Android)" ON)
 
 find_package(JNI)
 find_package(PkgConfig REQUIRED)
@@ -51,6 +52,15 @@ add_subdirectory(src/proto)
 add_subdirectory(src/core)
 add_subdirectory(src/cli)
 add_subdirectory(src/server)
+
+if(BUILD_GUI)
+    find_package(Qt6 COMPONENTS Quick QuickControls2 QUIET)
+    if(Qt6_FOUND)
+        add_subdirectory(app)
+    else()
+        message(STATUS "Qt6 Quick/QuickControls2 not found; skipping securedrop-gui")
+    endif()
+endif()
 
 enable_testing()
 add_subdirectory(tests)
