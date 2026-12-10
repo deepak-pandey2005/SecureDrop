@@ -4,5 +4,6 @@
 !.env.example
 build/
 cmake-build-*/
+app/.gradle/
 app/build/
-app/.dart_tool/
+app/local.properties

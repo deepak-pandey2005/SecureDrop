@@ -6,6 +6,10 @@ add_library(securedrop_core SHARED
     client.cpp
     ffi.cpp
 )
+if(JNI_FOUND)
+    target_sources(securedrop_core PRIVATE jni.cpp)
+    target_include_directories(securedrop_core PRIVATE ${JNI_INCLUDE_DIRS})
+endif()
 target_include_directories(securedrop_core PUBLIC "${CMAKE_SOURCE_DIR}/include")
 target_link_libraries(securedrop_core
     PUBLIC
