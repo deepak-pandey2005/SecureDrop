@@ -4,11 +4,21 @@ plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
-    alias(libs.plugins.androidApplication)
+    alias(libs.plugins.androidApplication) apply false
+}
+
+val enableAndroid = System.getenv("ANDROID_HOME") != null ||
+    file("local.properties").exists() ||
+    providers.gradleProperty("enableAndroid").orNull == "true"
+
+if (enableAndroid) {
+    apply(plugin = "com.android.application")
 }
 
 kotlin {
-    androidTarget()
+    if (enableAndroid) {
+        androidTarget()
+    }
     jvm("desktop")
 
     sourceSets {
@@ -26,27 +36,33 @@ kotlin {
                 implementation(libs.kotlinx.coroutines.swing)
             }
         }
-        androidMain.dependencies {
-            implementation(libs.androidx.activity.compose)
+        if (enableAndroid) {
+            val androidMain by getting {
+                dependencies {
+                    implementation(libs.androidx.activity.compose)
+                }
+            }
         }
     }
 }
 
-android {
-    namespace = "com.securedrop.app"
-    compileSdk = 35
+if (enableAndroid) {
+    extensions.configure<com.android.build.api.dsl.ApplicationExtension> {
+        namespace = "com.securedrop.app"
+        compileSdk = 35
 
-    defaultConfig {
-        applicationId = "com.securedrop.app"
-        minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
-    }
+        defaultConfig {
+            applicationId = "com.securedrop.app"
+            minSdk = 26
+            targetSdk = 35
+            versionCode = 1
+            versionName = "0.1.0"
+        }
 
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        compileOptions {
+            sourceCompatibility = JavaVersion.VERSION_17
+            targetCompatibility = JavaVersion.VERSION_17
+        }
     }
 }
 
