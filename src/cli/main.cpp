@@ -59,8 +59,8 @@ void print_usage() {
               << "  securedrop-cli stun-probe --server <host:udp_port>\n"
               << "  securedrop-cli drop-upload <file> --server <host:port> --user <u> --pass <p> --id <drop_id> --pin <pin>\n"
               << "  securedrop-cli drop-fetch --server <host:port> --id <drop_id> --pin <pin> --out <file>\n"
-              << "  securedrop-cli wan-receive --server <host:port> --id <my_id> --peer-id <peer_id> --pin <pin> [--out <dir>]\n"
-              << "  securedrop-cli wan-send <file> --server <host:port> --id <my_id> --peer-id <peer_id> --pin <pin>\n";
+              << "  securedrop-cli wan-receive --server <host:port> [--stun-port <9001>] --id <my_id> --peer-id <peer_id> --pin <pin> [--out <dir>]\n"
+              << "  securedrop-cli wan-send <file> --server <host:port> [--stun-port <9001>] --id <my_id> --peer-id <peer_id> --pin <pin>\n";
 }
 
 } // namespace
@@ -272,9 +272,11 @@ int main(int argc, char* argv[]) {
             std::string server, my_label, peer_label;
             std::string pin = generate_pin();
             std::filesystem::path out_dir = "./downloads";
+            std::uint16_t stun_port = 9001;
             for (int i = 2; i < argc; ++i) {
                 const std::string arg = argv[i];
                 if (arg == "--server" && i + 1 < argc) server = argv[++i];
+                else if (arg == "--stun-port" && i + 1 < argc) stun_port = static_cast<std::uint16_t>(std::stoul(argv[++i]));
                 else if (arg == "--id" && i + 1 < argc) my_label = argv[++i];
                 else if (arg == "--peer-id" && i + 1 < argc) peer_label = argv[++i];
                 else if (arg == "--pin" && i + 1 < argc) pin = argv[++i];
@@ -287,22 +289,27 @@ int main(int argc, char* argv[]) {
             }
             const auto my_id = id_from_label(my_label);
             const auto peer_id = id_from_label(peer_label);
-            securedrop::client::ServerClient cli(
-                server.substr(0, colon),
-                static_cast<std::uint16_t>(std::stoul(server.substr(colon + 1))));
-            const auto ep = cli.register_peer("", my_id, device_name, 0);
-            std::cout << "Registered on relay as '" << my_label << "' (observed IP: " << ep.public_ip
-                      << ") | Waiting for '" << peer_label << "' | PIN: " << pin << "\n";
+            std::cout << "Waiting for '" << peer_label << "' (STUN+HolePunch, fallback=Relay) | PIN: " << pin << "\n";
 
-            auto stream = cli.into_relay_stream(my_id, peer_id);
+            auto wan = securedrop::client::listen_wan_peer(
+                server.substr(0, colon),
+                static_cast<std::uint16_t>(std::stoul(server.substr(colon + 1))),
+                stun_port,
+                my_id,
+                peer_id,
+                device_name);
+            std::cout << "Connected via "
+                      << (wan.is_direct_p2p ? "Direct QUIC P2P" : "E2EE Relay Fallback")
+                      << " (" << wan.peer_endpoint << ")\n";
+
             const auto saved = securedrop::transfer::receive_file(
-                *stream,
+                *wan.stream,
                 my_id,
                 device_name,
                 pin,
                 out_dir,
                 [](const securedrop::transfer::TransferProgress& p) {
-                    std::cout << "\rReceiving (WAN Relay) " << p.file_name << ": "
+                    std::cout << "\rReceiving (WAN) " << p.file_name << ": "
                               << p.bytes_transferred << "/" << p.total_bytes << " bytes" << std::flush;
                 });
             std::cout << "\nSaved verified file to " << saved << "\n";
@@ -316,9 +323,11 @@ int main(int argc, char* argv[]) {
             }
             const std::filesystem::path file_path = argv[2];
             std::string server, my_label, peer_label, pin;
+            std::uint16_t stun_port = 9001;
             for (int i = 3; i < argc; ++i) {
                 const std::string arg = argv[i];
                 if (arg == "--server" && i + 1 < argc) server = argv[++i];
+                else if (arg == "--stun-port" && i + 1 < argc) stun_port = static_cast<std::uint16_t>(std::stoul(argv[++i]));
                 else if (arg == "--id" && i + 1 < argc) my_label = argv[++i];
                 else if (arg == "--peer-id" && i + 1 < argc) peer_label = argv[++i];
                 else if (arg == "--pin" && i + 1 < argc) pin = argv[++i];
@@ -330,27 +339,25 @@ int main(int argc, char* argv[]) {
             }
             const auto my_id = id_from_label(my_label);
             const auto peer_id = id_from_label(peer_label);
-            securedrop::client::ServerClient cli(
+            auto wan = securedrop::client::connect_wan_peer(
                 server.substr(0, colon),
-                static_cast<std::uint16_t>(std::stoul(server.substr(colon + 1))));
-            cli.register_peer("", my_id, device_name, 0);
-            const auto target = cli.query_peer(peer_id);
-            if (!target.found) {
-                std::cerr << "Peer '" << peer_label << "' is not online on the server.\n";
-                return 1;
-            }
-            std::cout << "Peer '" << peer_label << "' online @ " << target.public_ip
-                      << "; transferring E2EE via relay...\n";
+                static_cast<std::uint16_t>(std::stoul(server.substr(colon + 1))),
+                stun_port,
+                my_id,
+                peer_id,
+                device_name);
+            std::cout << "Connected via "
+                      << (wan.is_direct_p2p ? "Direct QUIC P2P" : "E2EE Relay Fallback")
+                      << " (" << wan.peer_endpoint << ")\n";
 
-            auto stream = cli.into_relay_stream(my_id, peer_id);
             securedrop::transfer::send_file(
-                *stream,
+                *wan.stream,
                 my_id,
                 device_name,
                 pin,
                 file_path,
                 [](const securedrop::transfer::TransferProgress& p) {
-                    std::cout << "\rSending (WAN Relay) " << p.file_name << ": "
+                    std::cout << "\rSending (WAN) " << p.file_name << ": "
                               << p.bytes_transferred << "/" << p.total_bytes << " bytes" << std::flush;
                 });
             std::cout << "\nWAN E2EE transfer complete and verified!\n";

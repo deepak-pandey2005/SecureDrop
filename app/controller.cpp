@@ -213,16 +213,22 @@ void SecureDropController::wanSend(
     const auto p = pin.trimmed().toStdString();
     const auto f = normalize_path(filePath);
 
-    runAsync(QStringLiteral("Sending via WAN Relay"), [this, sh, serverPort, my_id, peer_id, p, f]() {
-        securedrop::client::ServerClient cli(sh, static_cast<std::uint16_t>(serverPort));
-        cli.register_peer("", my_id, "securedrop-qt", 0);
-        const auto ep = cli.query_peer(peer_id);
-        if (!ep.found) {
-            throw std::runtime_error("Target peer is offline on the relay server");
-        }
-        auto stream = cli.into_relay_stream(my_id, peer_id);
+    runAsync(QStringLiteral("Connecting via Smart WAN (STUN + Hole Punch)"), [this, sh, serverPort, my_id, peer_id, p, f]() {
+        auto wan = securedrop::client::connect_wan_peer(
+            sh,
+            static_cast<std::uint16_t>(serverPort),
+            static_cast<std::uint16_t>(serverPort + 1),
+            my_id,
+            peer_id,
+            "securedrop-qt");
+        const QString mode = wan.is_direct_p2p
+                                 ? QStringLiteral("Direct QUIC P2P")
+                                 : QStringLiteral("E2EE Relay Fallback");
+        QMetaObject::invokeMethod(
+            this, [this, mode]() { setStatus(QStringLiteral("Connected via ") + mode); }, Qt::QueuedConnection);
+
         securedrop::transfer::send_file(
-            *stream,
+            *wan.stream,
             my_id,
             "securedrop-qt",
             p,
@@ -237,7 +243,7 @@ void SecureDropController::wanSend(
             });
         QMetaObject::invokeMethod(
             this,
-            [this]() { setStatus(QStringLiteral("WAN E2EE transfer complete!")); },
+            [this, mode]() { setStatus(QStringLiteral("WAN E2EE complete (") + mode + QStringLiteral(")!")); },
             Qt::QueuedConnection);
     });
 }
@@ -255,12 +261,22 @@ void SecureDropController::wanReceive(
     const auto p = pin.trimmed().toStdString();
     const auto out = normalize_path(outputDir);
 
-    runAsync(QStringLiteral("Waiting on WAN Relay"), [this, sh, serverPort, my_id, peer_id, p, out]() {
-        securedrop::client::ServerClient cli(sh, static_cast<std::uint16_t>(serverPort));
-        cli.register_peer("", my_id, "securedrop-qt", 0);
-        auto stream = cli.into_relay_stream(my_id, peer_id);
+    runAsync(QStringLiteral("Waiting on Smart WAN (STUN + Hole Punch)"), [this, sh, serverPort, my_id, peer_id, p, out]() {
+        auto wan = securedrop::client::listen_wan_peer(
+            sh,
+            static_cast<std::uint16_t>(serverPort),
+            static_cast<std::uint16_t>(serverPort + 1),
+            my_id,
+            peer_id,
+            "securedrop-qt");
+        const QString mode = wan.is_direct_p2p
+                                 ? QStringLiteral("Direct QUIC P2P")
+                                 : QStringLiteral("E2EE Relay Fallback");
+        QMetaObject::invokeMethod(
+            this, [this, mode]() { setStatus(QStringLiteral("Connected via ") + mode); }, Qt::QueuedConnection);
+
         const auto saved = securedrop::transfer::receive_file(
-            *stream,
+            *wan.stream,
             my_id,
             "securedrop-qt",
             p,
@@ -276,7 +292,9 @@ void SecureDropController::wanReceive(
         const QString savedStr = QString::fromStdString(saved.string());
         QMetaObject::invokeMethod(
             this,
-            [this, savedStr]() { setStatus(QStringLiteral("WAN file saved: ") + savedStr); },
+            [this, savedStr, mode]() {
+                setStatus(QStringLiteral("WAN saved (") + mode + QStringLiteral("): ") + savedStr);
+            },
             Qt::QueuedConnection);
     });
 }

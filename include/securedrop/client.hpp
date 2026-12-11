@@ -15,6 +15,13 @@ namespace securedrop::client {
 struct PublicEndpoint {
     std::string ip;
     std::uint16_t port = 0;
+    std::uint16_t local_port = 0;
+};
+
+struct WanConnectionResult {
+    std::unique_ptr<transport::PeerStream> stream;
+    bool is_direct_p2p = false;
+    std::string peer_endpoint;
 };
 
 /// Probe a SecureDrop STUN-like UDP reflector to learn our public IP:port.
@@ -68,5 +75,31 @@ public:
 private:
     std::unique_ptr<transport::PeerStream> stream_;
 };
+
+/// Hybrid WAN listener:
+/// 1. Probes STUN reflector on `stun_udp_port` (if > 0) to learn public UDP endpoint.
+/// 2. Registers with `securedrop-server` and waits for sender signaling.
+/// 3. Attempts UDP hole punching -> Direct QUIC; falls back to `RelayPeerStream` if blocked.
+WanConnectionResult listen_wan_peer(
+    const std::string& server_host,
+    std::uint16_t server_tcp_port,
+    std::uint16_t stun_udp_port,
+    const proto::TransferId& my_id,
+    const proto::TransferId& peer_id,
+    const std::string& device_name,
+    std::uint32_t punch_timeout_ms = 1200);
+
+/// Hybrid WAN connector:
+/// 1. Probes STUN reflector on `stun_udp_port` (if > 0) to learn public UDP endpoint.
+/// 2. Queries `peer_id` on `securedrop-server` and signals our endpoint.
+/// 3. Attempts UDP hole punching -> Direct QUIC; falls back to `RelayPeerStream` if blocked.
+WanConnectionResult connect_wan_peer(
+    const std::string& server_host,
+    std::uint16_t server_tcp_port,
+    std::uint16_t stun_udp_port,
+    const proto::TransferId& my_id,
+    const proto::TransferId& peer_id,
+    const std::string& device_name,
+    std::uint32_t punch_timeout_ms = 1200);
 
 } // namespace securedrop::client

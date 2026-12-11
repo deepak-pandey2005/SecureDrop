@@ -174,3 +174,80 @@ TEST_CASE("UDP hole punching and end-to-end E2EE file transfer over RelayPeerStr
     srv.stop();
     std::filesystem::remove_all(tmp);
 }
+
+TEST_CASE("Smart Hybrid WAN Connector: Direct QUIC P2P and Relay Fallback") {
+    const auto tmp = std::filesystem::temp_directory_path() / "sd_test_smart_wan";
+    std::filesystem::remove_all(tmp);
+    std::filesystem::create_directories(tmp);
+
+    server::ServerConfig cfg;
+    cfg.tcp_port = 0;
+    cfg.udp_stun_port = 0;
+    cfg.db_path = tmp / "smart_wan.db";
+
+    server::SecureDropServer srv(cfg);
+    srv.start();
+
+    const auto src_file = tmp / "smart.bin";
+    const auto out_dir = tmp / "out";
+    const std::string payload = "Smart Hybrid WAN Connector E2EE Payload!";
+    {
+        std::ofstream out(src_file, std::ios::binary);
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    }
+
+    const auto alice_id = crypto::random_id();
+    const auto bob_id = crypto::random_id();
+
+    // 1. Direct QUIC P2P via STUN + UDP Hole Punch
+    {
+        std::filesystem::path saved;
+        bool recv_direct = false;
+        std::thread recv_t([&]() {
+            auto wan = client::listen_wan_peer(
+                "127.0.0.1", srv.tcp_port(), srv.udp_port(), bob_id, alice_id, "bob", 1500);
+            recv_direct = wan.is_direct_p2p;
+            saved = transfer::receive_file(*wan.stream, bob_id, "bob", "246810", out_dir);
+        });
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        auto wan_send = client::connect_wan_peer(
+            "127.0.0.1", srv.tcp_port(), srv.udp_port(), alice_id, bob_id, "alice", 1500);
+        CHECK(wan_send.is_direct_p2p);
+        transfer::send_file(*wan_send.stream, alice_id, "alice", "246810", src_file);
+        recv_t.join();
+        CHECK(recv_direct);
+
+        std::ifstream in(saved, std::ios::binary);
+        std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(got == payload);
+    }
+
+    // 2. Automatic Relay Fallback when STUN/UDP is blocked (stun_udp_port = 0)
+    {
+        std::filesystem::remove_all(out_dir);
+        std::filesystem::path saved;
+        bool recv_direct = true;
+        std::thread recv_t([&]() {
+            auto wan = client::listen_wan_peer(
+                "127.0.0.1", srv.tcp_port(), 0, bob_id, alice_id, "bob", 300);
+            recv_direct = wan.is_direct_p2p;
+            saved = transfer::receive_file(*wan.stream, bob_id, "bob", "135790", out_dir);
+        });
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        auto wan_send = client::connect_wan_peer(
+            "127.0.0.1", srv.tcp_port(), 0, alice_id, bob_id, "alice", 300);
+        CHECK_FALSE(wan_send.is_direct_p2p);
+        transfer::send_file(*wan_send.stream, alice_id, "alice", "135790", src_file);
+        recv_t.join();
+        CHECK_FALSE(recv_direct);
+
+        std::ifstream in(saved, std::ios::binary);
+        std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(got == payload);
+    }
+
+    srv.stop();
+    std::filesystem::remove_all(tmp);
+}

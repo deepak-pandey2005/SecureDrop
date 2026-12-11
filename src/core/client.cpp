@@ -5,10 +5,12 @@
 #include <sodium.h>
 
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 namespace securedrop::client {
 namespace {
@@ -46,6 +48,7 @@ PublicEndpoint probe_public_endpoint(
     const auto ep = *resolver.resolve(asio::ip::udp::v4(), server_host, std::to_string(stun_udp_port)).begin();
 
     asio::ip::udp::socket sock(io, asio::ip::udp::endpoint(asio::ip::udp::v4(), local_udp_port));
+    const auto bound_local = sock.local_endpoint().port();
     const std::string probe = "SDPROBE";
     sock.send_to(asio::buffer(probe), ep);
 
@@ -62,7 +65,7 @@ PublicEndpoint probe_public_endpoint(
     std::getline(iss, magic, '|');
     std::getline(iss, ip, '|');
     std::getline(iss, port_str, '|');
-    return PublicEndpoint{ip, static_cast<std::uint16_t>(std::stoul(port_str))};
+    return PublicEndpoint{ip, static_cast<std::uint16_t>(std::stoul(port_str)), bound_local};
 }
 
 ServerClient::ServerClient(const std::string& host, std::uint16_t port)
@@ -284,6 +287,163 @@ std::unique_ptr<transport::PeerStream> ServerClient::into_relay_stream(
         std::move(stream_),
         local_device_id,
         peer_device_id);
+}
+
+namespace {
+
+std::vector<std::uint8_t> encode_punch_signal(const std::string& ip, std::uint16_t port) {
+    const std::string s = "SDPUNCH_SIG|" + ip + "|" + std::to_string(port);
+    return std::vector<std::uint8_t>(s.begin(), s.end());
+}
+
+bool parse_punch_signal(
+    const std::vector<std::uint8_t>& payload,
+    std::string& ip_out,
+    std::uint16_t& port_out) {
+    const std::string s(payload.begin(), payload.end());
+    if (!s.starts_with("SDPUNCH_SIG|")) {
+        return false;
+    }
+    std::istringstream iss(s);
+    std::string magic, ip, port_str;
+    if (!std::getline(iss, magic, '|') ||
+        !std::getline(iss, ip, '|') ||
+        !std::getline(iss, port_str, '|')) {
+        return false;
+    }
+    try {
+        ip_out = std::move(ip);
+        port_out = static_cast<std::uint16_t>(std::stoul(port_str));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+} // namespace
+
+WanConnectionResult listen_wan_peer(
+    const std::string& server_host,
+    std::uint16_t server_tcp_port,
+    std::uint16_t stun_udp_port,
+    const proto::TransferId& my_id,
+    const proto::TransferId& peer_id,
+    const std::string& device_name,
+    std::uint32_t punch_timeout_ms) {
+    PublicEndpoint pub;
+    if (stun_udp_port > 0) {
+        try {
+            pub = probe_public_endpoint(server_host, stun_udp_port, 0);
+        } catch (...) {
+            pub = PublicEndpoint{};
+        }
+    }
+
+    ServerClient cli(server_host, server_tcp_port);
+    cli.register_peer("", my_id, device_name, pub.port);
+
+    // Wait for sender's punch signal via signaling server
+    const auto sig = cli.receive_relay();
+    std::string peer_ip;
+    std::uint16_t peer_port = 0;
+    const bool has_sig = parse_punch_signal(sig.opaque_payload, peer_ip, peer_port);
+
+    if (has_sig && pub.local_port > 0 && peer_port > 0) {
+        const bool punched = transport::punch_udp_hole(
+            pub.local_port, peer_ip, peer_port, punch_timeout_ms);
+        cli.send_relay(proto::RelayForwardMsg{
+            .from_device_id = my_id,
+            .to_device_id = peer_id,
+            .opaque_payload = encode_punch_signal(
+                punched ? "OK" : "FAIL",
+                punched ? pub.local_port : 0),
+        });
+        if (punched) {
+            auto quic_stream = transport::listen_and_accept(
+                pub.local_port,
+                transport::TransportKind::Quic);
+            return WanConnectionResult{
+                .stream = std::move(quic_stream),
+                .is_direct_p2p = true,
+                .peer_endpoint = peer_ip + ":" + std::to_string(peer_port),
+            };
+        }
+    } else {
+        cli.send_relay(proto::RelayForwardMsg{
+            .from_device_id = my_id,
+            .to_device_id = peer_id,
+            .opaque_payload = encode_punch_signal("FAIL", 0),
+        });
+    }
+
+    return WanConnectionResult{
+        .stream = cli.into_relay_stream(my_id, peer_id),
+        .is_direct_p2p = false,
+        .peer_endpoint = server_host + ":" + std::to_string(server_tcp_port) + " (relay)",
+    };
+}
+
+WanConnectionResult connect_wan_peer(
+    const std::string& server_host,
+    std::uint16_t server_tcp_port,
+    std::uint16_t stun_udp_port,
+    const proto::TransferId& my_id,
+    const proto::TransferId& peer_id,
+    const std::string& device_name,
+    std::uint32_t punch_timeout_ms) {
+    PublicEndpoint pub;
+    if (stun_udp_port > 0) {
+        try {
+            pub = probe_public_endpoint(server_host, stun_udp_port, 0);
+        } catch (...) {
+            pub = PublicEndpoint{};
+        }
+    }
+
+    ServerClient cli(server_host, server_tcp_port);
+    cli.register_peer("", my_id, device_name, pub.port);
+
+    const auto target = cli.query_peer(peer_id);
+    if (!target.found) {
+        throw std::runtime_error("target peer is offline on the server");
+    }
+
+    // Send our STUN-observed endpoint to peer so both punch simultaneously
+    cli.send_relay(proto::RelayForwardMsg{
+        .from_device_id = my_id,
+        .to_device_id = peer_id,
+        .opaque_payload = encode_punch_signal(pub.ip, pub.port),
+    });
+
+    bool local_punched = false;
+    if (pub.local_port > 0 && target.public_port > 0) {
+        local_punched = transport::punch_udp_hole(
+            pub.local_port, target.public_ip, target.public_port, punch_timeout_ms);
+    }
+
+    // Check peer's punch result
+    const auto ack = cli.receive_relay();
+    std::string status;
+    std::uint16_t unused_port = 0;
+    const bool peer_ok = parse_punch_signal(ack.opaque_payload, status, unused_port) && status == "OK";
+
+    if (local_punched && peer_ok) {
+        // Give receiver a brief moment to bind QUIC on `target.public_port`
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        auto quic_stream = transport::connect_peer(
+            target.public_ip, target.public_port, transport::TransportKind::Quic);
+        return WanConnectionResult{
+            .stream = std::move(quic_stream),
+            .is_direct_p2p = true,
+            .peer_endpoint = target.public_ip + ":" + std::to_string(target.public_port),
+        };
+    }
+
+    return WanConnectionResult{
+        .stream = cli.into_relay_stream(my_id, peer_id),
+        .is_direct_p2p = false,
+        .peer_endpoint = server_host + ":" + std::to_string(server_tcp_port) + " (relay)",
+    };
 }
 
 } // namespace securedrop::client
